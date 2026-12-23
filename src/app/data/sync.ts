@@ -145,6 +145,13 @@ export async function sync(): Promise<void> {
   }
 }
 
+/** Waits for a running sync to finish, then runs a complete push+pull (used after server-confirmed operations). */
+export async function syncNow(timeoutMs = 15_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (running && Date.now() < until) await new Promise((r) => setTimeout(r, 40));
+  await sync();
+}
+
 async function pullAll() {
   let since = (await getMeta<number>("pullSince")) ?? 0;
   for (let guard = 0; guard < 100; guard++) {

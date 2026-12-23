@@ -22,8 +22,13 @@ for one user to see, change, download, sync or infer another user's data.
 6. **Local data is per user**: IndexedDB `leafling-u-{userId}`. Never store personal data in
    `localStorage`, shared IndexedDB names, Cache Storage, or module-level state that survives a user change.
    A user change always reloads the app.
-7. **AI context** is assembled on the server, only from the caller's rows (one plant). The model never
-   gets other plants, other users, or anything the browser claims about ownership.
+7. **AI context** is assembled on the server, only from the caller's rows (since 2.0: a compact snapshot of the
+   caller's own active collection — the assistant manages that collection). The model never gets other users'
+   data or anything the browser claims about ownership; screen context ids are resolved against the caller's rows only.
+   AI-proposed changes are stored server-side and executed only through the operations engine for the verified user.
+9. **Collection operations** (`POST /api/v1/ops`, `src/worker/ops.ts`) load and write only `user_id = ?` rows in one
+   atomic batch; target ids that are not the caller's (or archived/deleted) fail with the same `*_not_found` as
+   missing ones. `op`, `chat` and `message` records are server-only (the sync push rejects them).
 8. **Add a test** to `tests/isolation.test.ts` (server) or `tests/e2e/device-isolation.e2e.ts` (device) for
    every new endpoint or storage location: user B must get nothing of user A through it.
 
@@ -155,8 +160,9 @@ Worker; a local proxy injects the Access JWT for the identity in a cookie (what 
 | 15 | Phase 0 | harness works for the owner, 403 for others, 401 without token |
 | — | new data (2026-10) | light observations, multiple pets, identification images and AI context (light estimates, pet kinds) stay in the caller's space; foreign plant ids → own space / 404 |
 | — | concurrency | three users pushing in parallel (with CAS retries) never mix; per-user revisions unique |
-| — | AI chat (2026-10, `tests/chat.test.ts`, `tests/e2e/chat.e2e.ts`) | B with A's plant id → 404 before any model call; B reusing A's chat id gets an empty conversation of B's own (no history/context of A); B cannot read A's chat images or stop A's answer; the browser cannot push `message` records; a chat stays bound to its plant; same message id → never answered twice; B's device shows none of A's chats |
-| — | AI Botanist actions (2026-10, `tests/actions-api.test.ts`) | the action parser receives only the caller's own plants/places (B's prompt never contains A's names and vice versa); targets resolve only to the caller's rows; B cannot confirm, continue or cancel A's card (404, same as missing); a card cannot be widened to plants outside it (400); a forged card cannot be pushed (`message` is server-only); execution writes only under the verified user id |
+| — | 2.0 operations + assistant (`tests/ops.test.ts`, `tests/isolation.test.ts`, `tests/e2e/app.e2e.ts`) | B cannot update/treat/delete/undo A's plants or ops (404, same as missing; A's data unchanged); `op`/`message` cannot be pushed; the assistant prompt for B never contains A's plants, even with A's plant id as screen context (B's own copy only); B cannot confirm A's proposal; upstream AI failure → error code only, metadata row for the caller; another user on the same device sees only their own collection |
+| — | AI chat (2026-10, removed in 2.0; endpoints now 404) | B with A's plant id → 404 before any model call; B reusing A's chat id gets an empty conversation of B's own (no history/context of A); B cannot read A's chat images or stop A's answer; the browser cannot push `message` records; a chat stays bound to its plant; same message id → never answered twice; B's device shows none of A's chats |
+| — | AI Botanist actions (2026-10, removed in 2.0) | the action parser receives only the caller's own plants/places (B's prompt never contains A's names and vice versa); targets resolve only to the caller's rows; B cannot confirm, continue or cancel A's card (404, same as missing); a card cannot be widened to plants outside it (400); a forged card cannot be pushed (`message` is server-only); execution writes only under the verified user id |
 
 Run: `npm test` (unit + server isolation) and `npm run test:e2e` (builds, then the browser tests).
 Each suite was also checked against deliberately broken code (unscoped pull, no legacy gate, no client

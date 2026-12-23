@@ -1,18 +1,16 @@
 // Blank-screen guard: the production build must MOUNT and show real content on every main screen, with data shaped
-// like the real owner account (2026-10-18 structure: 33 plants incl. deleted/archived, 256 events of the real types,
-// 26 user-reported cases + 26 grouped reminders from a confirmed 26-plant AI card, chats, photos, 6 places) — also
-// after a reload and with the clock past the reminders' due date. Fails on any uncaught page error or an empty #root.
+// like the real owner account (33 plants incl. deleted/archived/rooting/seedling, events of the real legacy types,
+// health cases and reminders of removed features, photos, 6 places) — also after a reload and at a later clock.
+// Fails on any uncaught page error or an empty #root. Legacy records of removed features must never break a screen.
 // Headless Chromium at iPhone size — NOT Safari on a real iPhone.
-import { randomUUID } from "node:crypto";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startAccessProxy } from "../helpers/proxy.ts";
+import { chromiumPath, startAccessProxy } from "../helpers/proxy.ts";
 import { Client, OWNER_EMAIL, mut, startWorker, type Harness, type Person } from "../helpers/worker.ts";
 
 const PEOPLE: Record<string, Person> = { A: { sub: "aaaaaaaa-7777-4000-8000-00000000000a", email: OWNER_EMAIL } };
 let h: Harness, proxy: { base: string; close: () => void }, browser: Browser, ctx: BrowserContext, page: Page, A: Client;
 const errors: string[] = [];
-let cardId = "";
 const day = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
 const STATUSES = ["plant", "rooting", "seedling"] as const;
 
@@ -49,25 +47,16 @@ beforeAll(async () => {
   h = await startWorker({ anthropicKey: true });
   A = await Client.signIn(h, PEOPLE.A);
   await seed();
-  // A confirmed 26-plant treatment card through the real chat → execute path (as on 2026-10-18), then chat history.
-  const chatId = randomUUID();
-  h.actionParse = { action: "treatment", scope: "all", pest: "אקריות", product: "קונפידור", date_text: "ב־13.10.26", already_done: true };
-  const messageId = randomUUID();
-  const r = await A.req("/api/v1/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, messageId, plantId: null, text: "טיפלתי בכל הצמחים נגד אקריות עם קונפידור ב־13.10.26", tz: "Asia/Jerusalem" }) });
-  await r.text();
-  cardId = `${messageId}-a`;
-  const card = (await A.pullAll()).find((x) => x.id === cardId)!.data.proposal as { revision: number; targets: { plantId: string }[] };
-  const ids = card.targets.map((t) => t.plantId).slice(0, 26);
-  let res = await A.req("/api/v1/actions/execute", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messageId: cardId, revision: card.revision, plantIds: ids, followUp: true }) });
-  for (let i = 0; i < 40 && ((await res.clone().json()) as { remaining: number }).remaining > 0; i++) {
-    res = await A.req("/api/v1/actions/execute", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messageId: cardId, revision: card.revision }) });
+  // Legacy records of removed features (health cases, reminders, light readings) stay stored and must not break anything.
+  const legacy: Record<string, unknown>[] = [];
+  for (let i = 0; i < 26; i++) {
+    legacy.push(mut("health", `hc${i}`, { id: `hc${i}`, plantId: `pl${i}`, kind: "pest", title: "אקריות", status: "treating", source: "user", createdAt: day(5) }));
+    legacy.push(mut("reminder", `rm${i}`, { id: `rm${i}`, plantId: `pl${i}`, kind: "follow_up", dueAt: day(-3), status: "pending", createdAt: day(5) }));
   }
-  h.chatReply = { text: "תשובה." };
-  for (let i = 0; i < 3; i++) await (await A.req("/api/v1/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, messageId: randomUUID(), plantId: null, text: `שאלה ${i}` }) })).text();
-  await (await A.req("/api/v1/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId: randomUUID(), messageId: randomUUID(), plantId: "pl3", text: "שאלה על הצמח" }) })).text();
-
+  legacy.push(mut("light", "lt1", { id: "lt1", plantId: "pl3", category: "low", method: "camera_exposure", estimate: true, measuredAt: day(4) }));
+  for (let i = 0; i < legacy.length; i += 8) if (!(await A.push(legacy.slice(i, i + 8))).ok) throw new Error("legacy seed");
   proxy = await startAccessProxy(h, PEOPLE);
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+  browser = await chromium.launch({ executablePath: chromiumPath() });
 }, 240_000);
 afterAll(async () => { await browser?.close(); proxy?.close(); await h?.mf.dispose(); });
 
@@ -81,7 +70,7 @@ async function open(at?: Date) {
   page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|404|net::/.test(m.text())) errors.push(`console: ${m.text()}`); });
   await ctx.addCookies([{ name: "tu", value: "A", url: proxy.base }]);
   await page.goto(`${proxy.base}/`);
-  await page.waitForURL(/\/today/, { timeout: 30_000 });
+  await page.getByTestId("collection").waitFor({ timeout: 30_000 });
 }
 const go = (path: string) => page.evaluate((p) => { history.pushState({}, "", p); dispatchEvent(new PopStateEvent("popstate")); }, path);
 const rootText = () => page.evaluate(() => (document.getElementById("root")?.innerText ?? "").trim());
@@ -91,38 +80,38 @@ async function expectScreen(path: string, mustContain: string) {
   await expect.poll(rootText, { timeout: 15_000 }).toContain(mustContain);
   expect(errors, `${path}: ${errors.join(" | ")}`).toEqual([]);
 }
-const NAV = ["היום", "מצא צמח", "הצמחים שלי", "המיקומים שלי", "כלים"];
+const NAV = ["האוסף שלי", "רשימת משאלות", "סטטיסטיקות"];
+// Active = status "plant" and not deleted/archived: pl0, pl3, … (i % 3 === 0), minus 30 (deleted).
 
 describe.each([
   ["now", undefined],
-  ["after the follow-up reminders are due (21.10)", new Date("2026-10-21T09:00:00+03:00")],
+  ["at a later date", new Date("2027-03-21T09:00:00+02:00")],
 ])("production build with a real-shaped account — %s", (_label, at) => {
   beforeAll(async () => { await open(at); }, 120_000);
 
-  it("Today mounts with the five tabs; synced data is shown", async () => {
-    await expect.poll(rootText, { timeout: 20_000 }).toContain("עדכונים אחרונים מהבוטנאי");
+  it("My Collection mounts with the three tabs; only active plants are counted", async () => {
+    await expect.poll(rootText, { timeout: 20_000 }).toContain("10 צמחים");
     const t = await rootText();
     for (const n of NAV) expect(t).toContain(n);
     expect(errors).toEqual([]);
-    if (at) expect(t).toContain("26 צמחים · כל צמח מסומן בנפרד");
   });
   it("every main screen renders content", async () => {
-    await expectScreen("/plants", "הצמחים שלי");
-    await page.getByRole("tab", { name: "חולים" }).or(page.getByRole("button", { name: "חולים" })).first().click();
-    await expect.poll(() => page.getByTestId("plant-issue").count(), { timeout: 15_000 }).toBeGreaterThan(20);
-    for (const tab of ["care", "journal", "history", "health", "about"]) await expectScreen(`/plants/pl3?tab=${tab}`, "צמח 3");
-    await expectScreen("/plants/pl1", "כינוי 1");
-    await expectScreen("/botanist", "AI Botanist");
-    await expectScreen("/botanist?plant=pl3", "צמח 3");
-    await expectScreen(`/updates/${cardId}`, "טיפול נגד אקריות");
-    await expectScreen("/locations", "מקום 1");
-    await expectScreen("/locations/loc1", "מקום 1");
-    await expectScreen("/tools", "מד אור");
-    await expectScreen("/find", "מצא");
-    await expectScreen("/settings", "הגדרות");
+    await expectScreen("/type/epipremnum", "פוטוס");
+    await expectScreen("/location/loc0", "צמח 0");
+    for (const tab of ["details", "journal", "gallery"]) await expectScreen(`/plant/pl3?tab=${tab}`, "פוטוס aureum");
+    await expectScreen("/plant/pl3/edit", "עריכת צמח");
+    await expectScreen("/add", "הוספת צמח");
+    await expectScreen("/wishlist", "רשימת משאלות");
+    await expectScreen("/stats", "סטטיסטיקות");
+    for (const s of ["", "/types", "/locations", "/substrates", "/export", "/backup", "/ai-history", "/data"]) await expectScreen(`/settings${s}`, s ? "" : "הגדרות");
+  });
+  it("archived (rooting/seedling) and deleted plants are hidden everywhere, also by direct link", async () => {
+    await expectScreen("/plant/pl1", "הצמח לא נמצא");
+    await expectScreen("/plant/pl2", "הצמח לא נמצא");
+    await expectScreen("/plant/pl30", "הצמח לא נמצא");
   });
   it("a reload on a deep screen does not leave a blank page", async () => {
-    for (const p of ["/plants/pl3?tab=journal", "/today", `/updates/${cardId}`]) {
+    for (const p of ["/plant/pl3?tab=journal", "/", "/stats", "/today", "/plants/pl3"]) {
       await page.goto(`${proxy.base}${p}`);
       await expect.poll(rootText, { timeout: 20_000 }).not.toBe("");
       expect(errors, `${p}: ${errors.join(" | ")}`).toEqual([]);
@@ -133,15 +122,15 @@ describe.each([
 describe("never a blank page when the server or the code fails", () => {
   it("a stuck /api/v1/me (the 2026-10-18 failure): the app still opens this device's copy within seconds", async () => {
     await open(); // signs in once, so this device has a confirmed user and a local copy
-    await expect.poll(rootText, { timeout: 20_000 }).toContain("עדכונים אחרונים מהבוטנאי");
+    await expect.poll(rootText, { timeout: 20_000 }).toContain("10 צמחים");
     await page.route("**/api/v1/**", () => undefined); // every API request hangs, like the stuck Worker isolate
     const t0 = Date.now();
-    await page.goto(`${proxy.base}/today`);
+    await page.goto(`${proxy.base}/`);
     await expect.poll(() => page.getByTestId("boot-screen").count(), { timeout: 3_000 }).toBe(1); // visible at once
-    await expect.poll(rootText, { timeout: 20_000 }).toContain("עדכונים אחרונים מהבוטנאי");
+    await expect.poll(rootText, { timeout: 20_000 }).toContain("10 צמחים");
     expect(Date.now() - t0).toBeLessThan(15_000);
     for (const n of NAV) expect(await rootText()).toContain(n);
-    await expectScreen("/plants/pl3?tab=history", "צמח 3");
+    await expectScreen("/plant/pl3?tab=journal", "פוטוס aureum");
     await page.unroute("**/api/v1/**");
   });
   it("API errors (500) on a fresh device: a sign-in screen, not a blank page", async () => {

@@ -11,7 +11,12 @@ const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".j
 
 export async function startAccessProxy(h: Harness, people: Record<string, Person>): Promise<{ base: string; close: () => void }> {
   if (!existsSync(join(DIST, "index.html"))) throw new Error("dist/ missing — run `npm run build` (npm run test:e2e does this)");
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    handle(req, res).catch(() => { try { res.destroy(); } catch { /* client already gone */ } });
+  });
+  async function handle(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) {
+    req.on("error", () => {});
+    res.on("error", () => {});
     const url = new URL(req.url ?? "/", "http://x");
     const who = /(?:^|;\s*)tu=([A-Za-z0-9]+)/.exec(req.headers.cookie ?? "")?.[1];
     if (url.pathname === "/cdn-cgi/access/logout") { res.writeHead(200, { "set-cookie": "tu=; Max-Age=0; Path=/", "content-type": "text/plain" }); res.end("logged out"); return; }
@@ -41,8 +46,12 @@ export async function startAccessProxy(h: Harness, people: Record<string, Person
     let file = join(DIST, decodeURIComponent(url.pathname));
     if (!file.startsWith(DIST) || !existsSync(file) || statSync(file).isDirectory()) file = join(DIST, "index.html");
     res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-cache" });
-    createReadStream(file).pipe(res);
-  });
+    createReadStream(file).on("error", () => res.destroy()).pipe(res);
+  }
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", () => ok()));
   return { base: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => server.close() };
 }
+
+/** The pre-installed Chromium of the environment when present (its version may differ from playwright-core's own). */
+import { existsSync as exists } from "node:fs";
+export const chromiumPath = () => process.env.CHROMIUM_PATH || (exists("/opt/pw-browsers/chromium") ? "/opt/pw-browsers/chromium" : undefined);

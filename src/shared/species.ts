@@ -260,13 +260,3 @@ export function searchSpecies(q: string): Species[] {
   if (!n) return SPECIES;
   return SPECIES.filter((s) => [s.he, s.scientific, ...s.aliases].some((name) => norm(name).includes(n)));
 }
-
-export { LIGHT_CATEGORY_LABEL as LIGHT_LABEL } from "./light.ts";
-
-/** Light fit for a location category: never blocks, only explains. */
-export function lightFit(sp: Species | undefined, cat: LightCat | null | undefined): "fit" | "tolerated" | "poor" | null {
-  if (!sp || !cat) return null;
-  if (sp.light.ideal.includes(cat)) return "fit";
-  if (sp.light.tolerated.includes(cat)) return "tolerated";
-  return "poor";
-}

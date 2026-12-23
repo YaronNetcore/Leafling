@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { readExif } from "../../shared/exif.ts";
 import type { Photo } from "../../shared/types.ts";
 import { db } from "./db.ts";
-import { recordEvent } from "./store.ts";
 import { AuthRequired, api, mutate } from "./sync.ts";
 
 // Photo pipeline (ARCHITECTURE §9): the original file is kept byte-identical; display
@@ -37,13 +36,17 @@ export async function blobToBase64(b: Blob): Promise<string> {
   return new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1]); r.readAsDataURL(b); });
 }
 
-/** Adds a personal photo; the original is stored unchanged. */
-export async function addPhoto(plantId: string, file: File, opts: { setMain?: boolean; capturedAt?: string | null } = {}): Promise<Photo> {
+/**
+ * Adds a personal photo of a plant (or of a wishlist item); the original is stored unchanged. The photo record and
+ * the journal entry are local-first; the upload state is shown in the gallery until the server confirmed it.
+ */
+export async function addPhoto(target: { plantId?: string; wishlistId?: string }, file: File, opts: { capturedAt?: string | null; note?: string | null } = {}): Promise<Photo> {
   const buf = await file.arrayBuffer();
   const u8 = new Uint8Array(buf);
   const sha256 = hex(await crypto.subtle.digest("SHA-256", buf));
   const exif = exifDate(u8);
-  const img = await decode(file);
+  let img: ImageBitmap | HTMLImageElement;
+  try { img = await decode(file); } catch { throw new Error("image_unreadable"); }
   const display = await resizeJpeg(img, 1600, 0.85);
   const thumb = await resizeJpeg(img, 480, 0.8);
   const id = crypto.randomUUID();
@@ -54,31 +57,21 @@ export async function addPhoto(plantId: string, file: File, opts: { setMain?: bo
   ]);
   const capturedAt = opts.capturedAt ?? exif;
   const photo = await mutate<Photo>("photo", id, {
-    id, plantId, createdAt: new Date().toISOString(), capturedAt: capturedAt ?? null, capturedSource: opts.capturedAt ? "user" : exif ? "exif" : "upload",
-    mime: file.type || "image/jpeg", size: file.size, sha256, crc32: crc32(u8), width: img.width, height: img.height, uploadState: "pending", inJournal: true,
+    id, plantId: target.plantId ?? null, wishlistId: target.wishlistId ?? null, createdAt: new Date().toISOString(), capturedAt: capturedAt ?? null,
+    capturedSource: opts.capturedAt ? "user" : exif ? "exif" : "upload", note: opts.note ?? null,
+    mime: file.type || "image/jpeg", size: file.size, sha256, crc32: crc32(u8), width: img.width, height: img.height, uploadState: "pending", inJournal: Boolean(target.plantId),
   });
-  await recordEvent(plantId, "photo_added", { photoId: id }, { occurredAt: capturedAt ?? undefined, inJournal: true });
-  const plant = await db.plants.get(plantId);
-  if (plant && (opts.setMain || !plant.mainPhotoId)) await mutate<import("../../shared/types.ts").Plant>("plant", plantId, { mainPhotoId: id });
+  if (target.plantId) {
+    await mutate<Record<string, unknown> & { id: string }>("event", crypto.randomUUID(), { plantId: target.plantId, type: "photo_added", payload: { photoId: id }, occurredAt: capturedAt ?? new Date().toISOString(), precision: "exact", source: "user", inJournal: true, inHistory: true, createdAt: new Date().toISOString() });
+  }
   void uploadPending();
   return photo;
 }
 
-/**
- * Adds several originals to a plant once each (identical bytes are stored only once), the chosen one as the
- * main photo. Used when photos from an identification become the new plant's first photos.
- */
-export async function addPhotosOnce(plantId: string, files: File[], mainIndex = 0): Promise<Photo[]> {
-  const order = files.map((f, i) => ({ f, i })).sort((a, b) => (a.i === mainIndex ? -1 : b.i === mainIndex ? 1 : a.i - b.i));
-  const seen = new Set<string>();
-  const out: Photo[] = [];
-  for (const { f, i } of order) {
-    const sha = hex(await crypto.subtle.digest("SHA-256", await f.arrayBuffer()));
-    if (seen.has(sha)) continue;
-    seen.add(sha);
-    out.push(await addPhoto(plantId, f, { setMain: i === mainIndex }));
-  }
-  return out;
+/** Retry an upload that failed (the local copy is still on the device). */
+export async function retryUpload(photoId: string) {
+  await mutate<Photo>("photo", photoId, { uploadState: "pending" });
+  await uploadPending();
 }
 
 let uploading = false;
@@ -91,7 +84,7 @@ export async function uploadPending(): Promise<void> {
       const orig = await db.blobs.get(`${p.id}:original`);
       if (!orig) continue;
       const r = await api(`/api/v1/photos/${p.id}/original`, { method: "PUT", body: orig.blob, headers: { "content-type": p.mime, "x-sha256": p.sha256, "x-crc32": p.crc32 } });
-      if (!r.ok) { if (r.status === 422) await mutate<Photo>("photo", p.id, { uploadState: "failed" }); continue; }
+      if (!r.ok) { if (r.status === 422 || r.status === 413 || r.status === 415) await mutate<Photo>("photo", p.id, { uploadState: "failed" }); continue; }
       for (const v of ["display", "thumb"] as const) {
         const b = await db.blobs.get(`${p.id}:${v}`);
         if (b) await api(`/api/v1/photos/${p.id}/${v}`, { method: "PUT", body: b.blob, headers: { "content-type": "image/jpeg" } });

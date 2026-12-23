@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client, OWNER_EMAIL, claimsFor, mut, signJwt, startWorker, type Harness, type Person } from "../helpers/worker.ts";
+import { chromiumPath } from "../helpers/proxy.ts";
 
 const DIST = fileURLToPath(new URL("../../dist/", import.meta.url));
 const PEOPLE: Record<string, Person> = {
@@ -79,7 +80,7 @@ beforeAll(async () => {
   const up = await A.req(`/api/v1/photos/${photoId}/display`, { method: "PUT", body: photoBytes, headers: { "content-type": "image/jpeg", "content-length": String(photoBytes.length) } });
   expect(up.status).toBe(200);
   await startProxy();
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+  browser = await chromium.launch({ executablePath: chromiumPath() });
   ctx = await browser.newContext({ viewport: { width: 393, height: 852 }, locale: "he-IL" });
   page = await ctx.newPage();
   if (process.env.E2E_DEBUG) {
@@ -96,8 +97,8 @@ describe("one device, two users", () => {
   it("A signs in and sees their own plant in their own local database", async () => {
     await signInAs("A");
     await page.goto(`${base}/`);
-    await page.waitForURL(/\/today/, { timeout: 30_000 });
-    await go("/plants");
+    await page.getByTestId("collection").waitFor({ timeout: 30_000 });
+    await go("/plant/plant-of-A");
     await expect.poll(() => page.textContent("body"), { timeout: 15_000 }).toContain("הפיקוס הסודי של A");
     expect(await dbNames()).toContain(`leafling-u-${A.userId}`);
     // A views their photo through the API (lands in the browser HTTP cache, if anything would cache it).
@@ -117,7 +118,8 @@ describe("one device, two users", () => {
     const reloaded = page.waitForEvent("load", { timeout: 30_000 });
     await ctx.setOffline(false); // fires "online" → A's page tries to sync → server refuses (user_mismatch) → reload
     await reloaded;
-    await page.waitForURL(/\/welcome/, { timeout: 30_000 }); // B: brand-new user → own onboarding
+    await page.getByTestId("collection").waitFor({ timeout: 30_000 }); // B: brand-new user → own empty collection
+    await expect.poll(() => page.textContent("body"), { timeout: 15_000 }).toContain("האוסף עוד ריק");
 
     // Server: nothing of A's queue landed anywhere; B has no profile at all yet.
     expect((await B.pullAll()).length).toBe(0);
@@ -130,7 +132,7 @@ describe("one device, two users", () => {
 
   it("10: B sees nothing of A — not in the UI, not in B's IndexedDB, not via the HTTP cache", async () => {
     expect(await dbNames()).toContain(`leafling-u-${B.userId}`);
-    await go("/plants");
+    await go("/plant/plant-of-A");
     await page.waitForTimeout(800);
     expect(await page.textContent("body")).not.toContain("הפיקוס הסודי של A");
     const bDump = JSON.stringify(await Promise.all(["plants", "events", "photos", "profile", "outbox", "blobs", "meta"].map((s) => readStore(`leafling-u-${B.userId}`, s))));
@@ -158,14 +160,14 @@ describe("one device, two users", () => {
   it("switching back to A syncs A's queued change under A", async () => {
     await signInAs("A");
     await page.goto(`${base}/`);
-    await page.waitForURL(/\/today/, { timeout: 30_000 });
+    await page.getByTestId("collection").waitFor({ timeout: 30_000 });
     await expect.poll(async () => (await A.pullAll()).find((r) => r.entity === "profile")!.data.theme, { timeout: 20_000 }).toBe("dark");
     const outboxA = await readStore(`leafling-u-${A.userId}`, "outbox") as unknown[];
     expect(outboxA.length).toBe(0);
   });
 
   it("explicit sign-out forgets the device's user; offline start then shows sign-in, not A's data", async () => {
-    await go("/settings");
+    await go("/settings/data");
     await page.getByText("התנתקות / החלפת משתמש").click();
     await page.waitForURL(/\/cdn-cgi\/access\/logout/);
     await ctx.setOffline(true);
@@ -218,7 +220,7 @@ describe("existing device with the pre-multi-user local database", () => {
   it("another user signing in on that device never imports or uploads it", async () => {
     await c2.addCookies([{ name: "tu", value: "B", url: base }]);
     await p2.goto(`${base}/`);
-    await p2.waitForURL(/\/today|\/welcome/, { timeout: 30_000 });
+    await p2.getByTestId("collection").waitFor({ timeout: 30_000 });
     await p2.waitForTimeout(1500);
     expect(await names2()).toContain("leafling"); // untouched
     expect(JSON.stringify(await B.pullAll())).not.toContain("הפוטוס מהטלפון הישן");

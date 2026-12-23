@@ -20,7 +20,7 @@ export function BootScreen({ slow }: { slow?: boolean }) {
     <main className="safe-top flex min-h-dvh flex-col items-center justify-center gap-5 px-6 text-center" data-testid="boot-screen">
       <Wordmark />
       <span className="size-7 animate-spin rounded-full border-2 border-green border-t-transparent" aria-hidden />
-      <p className="text-[16px] text-muted">{slow ? "החיבור איטי מהרגיל… עוד רגע." : "טוען את הצמחים שלך…"}</p>
+      <p className="text-[16px] text-muted">{slow ? "החיבור איטי מהרגיל… עוד רגע." : "טוען את האוסף שלך…"}</p>
       {slow && <Button variant="secondary" onClick={() => void hardReload()}>רענון</Button>}
     </main>
   );
@@ -35,7 +35,7 @@ export function ErrorScreen({ onRetry, title = "משהו השתבש בתצוגה
       <div className="flex w-full max-w-xs flex-col gap-2">
         {onRetry && <Button onClick={onRetry}>לנסות שוב</Button>}
         <Button variant="secondary" onClick={() => void hardReload()}>רענון האפליקציה</Button>
-        <Button variant="text" onClick={() => location.assign("/today")}>חזרה למסך היום</Button>
+        <Button variant="text" onClick={() => location.assign("/")}>חזרה לאוסף</Button>
       </div>
     </main>
   );

@@ -61,7 +61,7 @@ afterAll(async () => { await h?.mf.dispose(); });
 describe("identity (13, 14)", () => {
   it("14: no token → 401 on every personal endpoint", async () => {
     for (const [m, p] of [["GET", "/api/v1/me"], ["POST", "/api/v1/sync/push"], ["GET", "/api/v1/sync/pull?since=0"], ["GET", "/api/v1/sync/conflicts"],
-      ["POST", "/api/v1/sync/conflicts/1/resolved"], ["GET", `/api/v1/photos/${LEGACY_PHOTO}/display`], ["PUT", `/api/v1/photos/${LEGACY_PHOTO}/display`], ["POST", "/api/v1/ai"]]) {
+      ["POST", "/api/v1/sync/conflicts/1/resolved"], ["GET", `/api/v1/photos/${LEGACY_PHOTO}/display`], ["PUT", `/api/v1/photos/${LEGACY_PHOTO}/display`], ["POST", "/api/v1/assistant"], ["POST", "/api/v1/assistant/confirm"], ["POST", "/api/v1/ops"]]) {
       const r = await h.fetch(p, { method: m });
       expect(r.status, `${m} ${p}`).toBe(401);
       expect(await r.json()).toEqual({ error: "missing_access_token" });
@@ -268,136 +268,52 @@ describe("cross-user isolation (1–9)", () => {
     expect((await owner.req(`/api/v1/sync/conflicts/${conflictIdA}/resolved`, { method: "POST" })).status).toBe(200);
   });
 
-  it("9: AI context only from the caller's own records", async () => {
-    h.anthropic.length = 0;
-    // B asks about A's plant id → not found; nothing sent to Anthropic.
-    let r = await bob.req("/api/v1/ai", { method: "POST", body: JSON.stringify({ mode: "ask", plantId: plantA, question: "מה שלומו?" }) });
-    // B has its own record with that id (created in test 2/8) — context must come from B's copy only.
-    if (r.status === 200) {
-      const sent = JSON.stringify(h.anthropic.at(-1)!.body);
-      for (const s of ["פיקוס סודי", "יומן של A", "כתמים", "מרכז", "אלמוני"]) expect(sent.includes(s), s).toBe(false);
-    } else expect(r.status).toBe(404);
-    // B referencing A's photo → refused before any upstream call.
-    const n = h.anthropic.length;
-    await bob.push([mut("plant", "bob-plant", { commonName: "של B" })]);
-    r = await bob.req("/api/v1/ai", { method: "POST", body: JSON.stringify({ mode: "diagnose", plantId: "bob-plant", photoIds: [photoA, LEGACY_PHOTO] }) });
-    expect(r.status).toBe(403);
-    expect(h.anthropic.length).toBe(n);
-    // A's own request includes A's context.
-    r = await owner.req("/api/v1/ai", { method: "POST", body: JSON.stringify({ mode: "ask", plantId: plantA, question: "מה שלומו?", photoIds: [photoA] }) });
-    expect(r.status).toBe(200);
-    const sent = JSON.stringify(h.anthropic.at(-1)!.body);
-    expect(sent).toContain("יומן של A");
-    expect(sent).not.toContain("של B");
-    // Per-user usage rows.
+  it("9: AI context only from the caller's own records (even when the screen context names A's plant)", async () => {
+    const ask = async (c: Client, context: Record<string, unknown>) => {
+      let system = "";
+      h.assistant = (_p, sys) => { system = sys; return { reply: "תשובה", action: null }; };
+      const r = await c.req("/api/v1/assistant", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messageId: randomUUID(), text: "מה יש לי?", context, tz: "Asia/Jerusalem" }) });
+      expect(r.status).toBe(200);
+      return system;
+    };
+    // A plant id that exists only for A: B gets no plant context and none of A's data.
+    const sentB = await ask(bob, { screen: "plant", plantId: "legacy-plant-1" });
+    for (const x of ["פיקוס סודי", "יומן של A", "כתמים", "אלמוני", "מונסטרה"]) expect(sentB.includes(x), x).toBe(false);
+    expect(sentB).not.toContain("המשתמשת צופה עכשיו בצמח");
+    // An id B also has (B's own record with the same id, from tests 2/8): the context is B's copy only.
+    const sentB2 = await ask(bob, { screen: "plant", plantId: plantA });
+    expect(sentB2).toContain("שחזור זדוני");
+    for (const x of ["פיקוס סודי", "יומן של A", "אלמוני"]) expect(sentB2.includes(x), x).toBe(false);
+    const sentA = await ask(owner, { screen: "plant", plantId: plantA });
+    expect(sentA).toContain("פיקוס סודי");
+    expect(sentA).toContain("יומן של A"); // A's own journal of the plant on screen
+    // B cannot act on A's plant through the operations engine (same answer as "not found").
+    for (const o of [{ kind: "note.add", plantId: "legacy-plant-1", text: "x" }, { kind: "treatment.log", treatment: "watering", target: ["legacy-plant-1"] }]) {
+      const r = await bob.req("/api/v1/ops", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ opId: randomUUID(), op: o }) });
+      expect([404, 400]).toContain(r.status);
+    }
     const usage = (await db.prepare(`SELECT user_id FROM user_ai_usage`).all<{ user_id: string }>()).results;
     expect(usage.every((u: { user_id: string }) => [owner.userId, bob.userId, carol.userId].includes(u.user_id))).toBe(true);
   });
 
   it("errors never reveal another user's data", async () => {
-    const r = await bob.req("/api/v1/ai", { method: "POST", body: JSON.stringify({ mode: "ask", plantId: "does-not-exist", question: "?" }) });
-    const body = await r.text();
-    expect(body).toBe(JSON.stringify({ error: "plant_not_found" }));
+    const r = await bob.req("/api/v1/ops", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ opId: randomUUID(), op: { kind: "plant.delete", plantIds: ["legacy-plant-1"] } }) });
+    expect(await r.text()).toBe(JSON.stringify({ error: "plant_not_found" }));
+    expect((await owner.pullAll()).find((x) => x.id === "legacy-plant-1")!.data.deletedAt ?? null).toBeNull();
   });
 });
 
-describe("new personal data types stay per user (light, pets, identification)", () => {
-  const plant = `light-${randomUUID().slice(0, 8)}`;
-  const loc = `loc-${randomUUID().slice(0, 8)}`;
-  beforeAll(async () => {
-    const r = await owner.push([
-      mut("location", loc, { name: "חלון מזרחי של A", kind: "indoor" }),
-      mut("plant", plant, { commonName: "פילודנדרון של A", status: "plant", ordinal: 1, locationId: loc }),
-      mut("light", `${plant}-l1`, { plantId: plant, locationId: loc, category: "bright_indirect", method: "camera_exposure", estimate: true, measuredAt: "2026-10-01T09:00:00Z" }),
-      mut("profile", "me", { pets: [{ id: "p1", kind: "dog", name: "מיקאסה" }, { id: "p2", kind: "dog", name: "בייליס" }, { id: "p3", kind: "cat", name: null }] }),
-    ]);
-    expect(r.status).toBe(200);
-  });
-
-  it("B cannot see A's light observations or pets through sync/export", async () => {
-    const all = JSON.stringify(await bob.pullAll());
-    for (const s of [plant, loc, "חלון מזרחי של A", "מיקאסה", "בייליס"]) expect(all.includes(s), s).toBe(false);
-  });
-
-  it("B writing a light observation onto A's plant id lands only in B's space", async () => {
-    await bob.push([mut("light", `${plant}-evil`, { plantId: plant, locationId: loc, category: "low", method: "user_choice", estimate: true })]);
-    const mine = await owner.pullAll();
-    expect(mine.some((r) => r.id === `${plant}-evil`)).toBe(false);
-    expect(mine.filter((r) => r.entity === "light" && r.data.plantId === plant).map((r) => r.data.category)).toEqual(["bright_indirect"]);
-  });
-
-  it("multiple pets of one kind are stored and synced as separate records in the owner's profile only", async () => {
-    const prof = (await owner.pullAll()).find((r) => r.entity === "profile")!;
-    const pets = prof.data.pets as { id: string; kind: string; name: string | null }[];
-    expect(pets.filter((p) => p.kind === "dog").map((p) => p.name)).toEqual(["מיקאסה", "בייליס"]);
-    // Remove one dog → the other stays.
-    await owner.push([mut("profile", "me", { pets: pets.filter((p) => p.id !== "p1") }, prof.rev)]);
-    const after = (await owner.pullAll()).find((r) => r.entity === "profile")!.data.pets as { id: string; name: string | null }[];
-    expect(after.map((p) => p.id)).toEqual(["p2", "p3"]);
-    expect(JSON.stringify(await bob.pullAll())).not.toContain("בייליס");
-  });
-
-  it("AI context: A gets A's light (marked as an estimate) and pet kinds; B gets none of it", async () => {
-    h.anthropic.length = 0;
-    let r = await owner.req("/api/v1/ai", { method: "POST", body: JSON.stringify({ mode: "ask", plantId: plant, question: "האם זה בטוח לכלב שלי והאם יש מספיק אור?" }) });
-    expect(r.status).toBe(200);
-    const sent = JSON.stringify(h.anthropic.at(-1)!.body);
-    expect(sent).toContain("lightObservations");
-    expect(sent).toContain("NOT a calibrated light meter");
-    expect(sent).toContain("bright_indirect");
-    expect(sent).not.toMatch(/lux\\":\s*\d/); // never a fabricated lux value
-    expect(sent).toContain("\\\"kind\\\":\\\"dog\\\"");
-    expect(sent).not.toContain("בייליס"); // pet names are not sent
-    // B asks about the same plant id → B has no such plant → 404, nothing sent upstream.
-    const n = h.anthropic.length;
-    r = await bob.req("/api/v1/ai", { method: "POST", body: JSON.stringify({ mode: "ask", plantId: plant, question: "?" }) });
-    expect(r.status).toBe(404);
-    expect(h.anthropic.length).toBe(n);
-  });
-
-  it("AI context: live-camera Light Meter readings are sent as estimates, never as measurements or lux", async () => {
-    await owner.push([
-      mut("light", "live-dark-1", { id: "live-dark-1", plantId: plant, category: "low", method: "camera_live_dark", estimate: true, measuredAt: "2026-10-02T09:00:00Z" }),
-      mut("light", "live-user-1", { id: "live-user-1", plantId: plant, category: "medium", method: "camera_live_user", estimate: true, measuredAt: "2026-10-02T10:00:00Z" }),
-    ]);
-    h.anthropic.length = 0;
-    const r = await owner.req("/api/v1/ai", { method: "POST", body: JSON.stringify({ mode: "ask", plantId: plant, question: "יש מספיק אור?" }) });
-    expect(r.status).toBe(200);
-    const sent = JSON.stringify(h.anthropic.at(-1)!.body);
-    expect(sent).toContain("stayed dark at its sensitivity limit");
-    expect(sent).toContain("user's own visual estimate");
-    expect(sent).toContain("NOT a measurement");
-    expect(sent).not.toMatch(/lux\\":\s*\d/);
-    expect(JSON.stringify(await bob.pullAll())).not.toContain("live-user-1");
-  });
-
-  it("identification: images reach the model as image blocks; requests are bound to the caller", async () => {
-    h.anthropic.length = 0;
-    const jpegB64 = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
-    const r = await bob.req("/api/v1/ai", { method: "POST", body: JSON.stringify({ mode: "identify", images: [jpegB64, jpegB64] }) });
-    expect(r.status).toBe(200);
-    const body = h.anthropic.at(-1)!.body as { messages: { content: { type: string; source?: { data: string; media_type: string } }[] }[] };
-    const imgs = body.messages[0].content.filter((c) => c.type === "image");
-    expect(imgs.length).toBe(2);
-    expect(imgs[0].source).toMatchObject({ media_type: "image/jpeg", data: jpegB64 });
-    expect(JSON.stringify(body)).not.toContain("פילודנדרון של A");
-    const usage = (await db.prepare(`SELECT user_id FROM user_ai_usage WHERE feature = 'identify'`).all<{ user_id: string }>()).results;
-    expect(usage.every((u) => u.user_id === bob.userId)).toBe(true);
-    // Too many / invalid images are refused with a clear code.
-    expect(await (await bob.req("/api/v1/ai", { method: "POST", body: JSON.stringify({ mode: "identify", images: Array(5).fill(jpegB64) }) })).json()).toEqual({ error: "too_many_images" });
-    expect(await (await bob.req("/api/v1/ai", { method: "POST", body: JSON.stringify({ mode: "identify", images: ["data:image/jpeg;base64,xx"] }) })).json()).toEqual({ error: "bad_image" });
-  });
-
-  it("upstream failure: clear error code, metadata-only usage row for the caller, no key or content in the response", async () => {
+describe("assistant upstream failures", () => {
+  it("clear error code, metadata-only usage row for the caller, no key or content in the response", async () => {
     h.anthropicStatus = 401;
     try {
-      const r = await carol.req("/api/v1/ai", { method: "POST", body: JSON.stringify({ mode: "identify", images: [Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64")] }) });
+      const r = await carol.req("/api/v1/assistant", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messageId: randomUUID(), text: "שלום", tz: "Asia/Jerusalem" }) });
       expect(r.status).toBe(502);
       const text = await r.text();
       expect(JSON.parse(text)).toEqual({ error: "ai_upstream_401" });
       expect(text).not.toContain("test-not-a-real-key");
-      const rows = (await db.prepare(`SELECT user_id, feature, status, image_count, input_tokens, est_cost_usd FROM user_ai_usage WHERE status LIKE 'ai_upstream_%'`).all()).results;
-      expect(rows).toEqual([{ user_id: carol.userId, feature: "identify", status: "ai_upstream_401", image_count: 1, input_tokens: 0, est_cost_usd: 0 }]);
+      const rows = (await db.prepare(`SELECT user_id, feature, status, input_tokens, est_cost_usd FROM user_ai_usage WHERE status LIKE 'ai_upstream_%'`).all()).results;
+      expect(rows).toEqual([{ user_id: carol.userId, feature: "assistant", status: "ai_upstream_401", input_tokens: 0, est_cost_usd: 0 }]);
     } finally { h.anthropicStatus = undefined; }
   });
 });

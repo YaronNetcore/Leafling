@@ -13,8 +13,9 @@ import { planBatch, type StoredRecord } from "./merge.ts";
 // atomically and the client retries with fresh state — an optimistic compare-and-set. Different
 // users never contend.
 
-// "message" is deliberately absent: chat messages are written only by the server (chat.ts → serverWrite).
-const ENTITIES = new Set<Entity>(["plant", "event", "location", "light", "photo", "wishlist", "health", "profile", "reminder", "chat"]);
+// "message", "chat" and "op" are deliberately absent: assistant messages and operation records are written only
+// by the server (assistant.ts / ops.ts), so the browser can never forge an AI card or an operation result.
+const ENTITIES = new Set<Entity>(["plant", "event", "location", "light", "photo", "wishlist", "health", "profile", "reminder", "substrate"]);
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const MAX_BATCH = 8; // keeps statements per invocation well under the Free plan's 50 D1 queries
 

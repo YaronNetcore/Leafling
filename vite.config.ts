@@ -21,7 +21,7 @@ function serviceWorker(): Plugin {
     generateBundle(_, bundle) { files = Object.keys(bundle).map((f) => `/${f}`); },
     writeBundle(opts) {
       const id = Date.now().toString(36);
-      const precache = ["/", "/index.html", "/manifest.webmanifest", "/icons/apple-touch-icon.png", "/icons/icon-192.png", ...files.filter((f) => f.startsWith("/assets/") && (!f.endsWith(".woff2") || /rubik-(hebrew|latin)-wght/.test(f)))];
+      const precache = ["/", "/index.html", "/manifest.webmanifest", "/icons/apple-touch-icon.png", "/icons/icon-192.png", ...files.filter((f) => f.startsWith("/assets/") && (!f.endsWith(".woff2") || /(rubik|frank-ruhl-libre)-(hebrew|latin)-wght/.test(f)))];
       const src = readFileSync("src/app/sw-template.js", "utf8").replaceAll("__BUILD_ID__", id).replaceAll("__PRECACHE__", JSON.stringify(precache));
       writeFileSync(`${opts.dir}/sw.js`, src);
       writeFileSync(`${opts.dir}/version.json`, JSON.stringify({ app: "leafling", commit: COMMIT, builtAt: BUILT_AT, multiUser: true }));

@@ -6,7 +6,7 @@ export type LightCat = "low" | "medium" | "bright_indirect" | "direct";
 export type Confidence = "known" | "likely" | "possible" | "insufficient";
 export type DatePrecision = "exact" | "day" | "unknown";
 
-export type Entity = "plant" | "event" | "location" | "light" | "photo" | "wishlist" | "health" | "profile" | "reminder" | "chat" | "message";
+export type Entity = "plant" | "event" | "location" | "light" | "photo" | "wishlist" | "health" | "profile" | "reminder" | "chat" | "message" | "substrate" | "op";
 
 export interface BaseRecord {
   id: string;
@@ -43,6 +43,17 @@ export interface Plant extends BaseRecord {
   favorite?: boolean;
   archivedAt?: string | null;
   note?: string | null;
+  // ---- Leafling 2.0 collection fields (all optional; older records are classified by shared/collection.ts) ----
+  /** Collection type (usually the genus), as the user named it. Missing on older records → derived. */
+  typeName?: string | null;
+  /** Latin genus of the type when known (keeps the type's grouping stable when its display name is renamed). */
+  genus?: string | null;
+  /** Variety within the type. Missing on older records → derived. Empty string = no specific variety. */
+  variety?: string | null;
+  /** Purchase price in ILS. null/undefined = unknown (never the same as 0). */
+  purchasePrice?: number | null;
+  /** Store or purchase source. */
+  store?: string | null;
 }
 
 export type EventType =
@@ -50,7 +61,7 @@ export type EventType =
   | "substrate_changed" | "location_changed" | "status_changed" | "pruning" | "note" | "milestone"
   | "photo_added" | "sowing" | "germination_update" | "propagation_started" | "root_check"
   | "water_change" | "diagnosis" | "treatment_started" | "treatment_ended" | "task_postponed"
-  | "measurement" | "plant_created" | "reminder_done" | "propagation_completed";
+  | "measurement" | "plant_created" | "reminder_done" | "propagation_completed" | "pest_treatment" | "type_changed";
 
 export interface PlantEvent extends BaseRecord {
   plantId: string;
@@ -114,11 +125,21 @@ export interface Photo extends BaseRecord {
   uploadState: "pending" | "uploaded" | "failed";
   inJournal: boolean;
   note?: string | null;
+  /** Photo of a wishlist item (not of a plant). */
+  wishlistId?: string | null;
 }
 
 export interface WishlistItem extends BaseRecord {
-  speciesId: string;
+  /** Catalog id when picked from the naming database (older items always have one). */
+  speciesId?: string | null;
+  typeName?: string | null;
+  variety?: string | null;
+  scientificName?: string | null;
+  /** Estimated price in ILS; null = unknown. */
+  estimatedPrice?: number | null;
+  photoId?: string | null;
   note?: string | null;
+  /** Set when the item was transferred into the collection (it then leaves the active wishlist). */
   purchasedAt?: string | null;
   plantId?: string | null;
 }
@@ -168,6 +189,38 @@ export interface Profile extends BaseRecord {
   onboardingDone: boolean;
   welcomeSeen?: boolean;
   theme?: "system" | "light" | "dark";
+  // ---- Leafling 2.0 preferences ----
+  displayName?: string | null;
+  collectionView?: "type" | "location";
+  defaultSort?: CollectionSort;
+  hidePrices?: boolean;
+  /** Representative photos chosen by the user: type key / variety key → photo id. */
+  representatives?: { types?: Record<string, string>; varieties?: Record<string, string> };
+}
+
+export type CollectionSort = "recent" | "name" | "purchaseDate" | "purchasePrice" | "count";
+
+/** User-managed substrate names (plants keep the name as text in `Plant.substrate`). */
+export interface Substrate extends BaseRecord { name: string }
+
+/**
+ * One executed collection operation (manual or AI-confirmed). Written ONLY by the server, in the same atomic
+ * write as the records it changed, so it is the audit trail, the AI action history and the undo information.
+ */
+export interface OpRecord extends BaseRecord {
+  kind: string;
+  source: "manual" | "ai";
+  status: "done" | "undone";
+  at: string;
+  summary: string;
+  /** What the user asked (AI only). */
+  request?: string | null;
+  affected: { plants: number; records: number };
+  plantIds: string[];
+  /** Undo data: records this op created, and previous field values of records it changed. */
+  undo: { created: { entity: Entity; id: string }[]; changed: { entity: Entity; id: string; before: Record<string, unknown>; after: Record<string, unknown> }[] } | null;
+  undoneAt?: string | null;
+  undoneBy?: string | null;
 }
 
 /**
@@ -194,8 +247,8 @@ export interface ChatMessage extends BaseRecord {
   /** Number of images attached to this (user) message; served from R2 via /api/v1/chat/attachments. */
   attachments?: number;
   replyTo?: string;
-  /** AI Botanist action card (shared/actions.ts) — the server-validated proposal the user confirms or cancels. */
-  proposal?: import("./actions.ts").ActionProposal | null;
+  /** Assistant confirmation card (worker/assistant.ts) — the server-validated proposal the user confirms or cancels. */
+  proposal?: Record<string, unknown> | null;
   /** This message asked a short question about an action request; the next message answers it. */
   clarify?: { question: string; original: string } | null;
   /** The result message written together with the last records of a confirmed card. */

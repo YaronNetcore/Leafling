@@ -1,5 +1,5 @@
 import Dexie, { type Table } from "dexie";
-import type { Chat, ChatMessage, Entity, HealthCase, LightReading, Location, Photo, Plant, PlantEvent, Profile, Reminder, WishlistItem } from "../../shared/types.ts";
+import type { Chat, ChatMessage, Entity, HealthCase, LightReading, Location, OpRecord, Photo, Plant, PlantEvent, Profile, Reminder, Substrate, WishlistItem } from "../../shared/types.ts";
 
 // IndexedDB = the offline local copy + the pending-change queue (outbox).
 // D1 is the durable source of truth (ARCHITECTURE §10). Outbox entries are only removed
@@ -37,6 +37,8 @@ export const STORES = {
 };
 /** v2 (2026-10): AI Botanist conversations and their messages (server-written, synced like other records). */
 export const STORES_V2 = { ...STORES, chats: "id, plantId, lastMessageAt", messages: "id, chatId, at" };
+/** v3 (Leafling 2.0): user-managed substrate names and server-written operation records (history + undo). */
+export const STORES_V3 = { ...STORES_V2, substrates: "id", ops: "id, at, source" };
 
 export class LeaflingDB extends Dexie {
   plants!: Table<Plant, string>;
@@ -53,6 +55,8 @@ export class LeaflingDB extends Dexie {
   meta!: Table<MetaEntry, string>;
   chats!: Table<Chat, string>;
   messages!: Table<ChatMessage, string>;
+  substrates!: Table<Substrate, string>;
+  ops!: Table<OpRecord, string>;
 
   constructor(name: string) {
     super(name);
@@ -60,6 +64,8 @@ export class LeaflingDB extends Dexie {
     // Additive. Older app versions skipped chat records during pulls (unknown entity) and moved the cursor
     // past them, so the cursor is reset once to fetch everything again (records are merged by revision).
     this.version(2).stores(STORES_V2).upgrade((tx) => tx.table("meta").delete("pullSince"));
+    // Additive. Older versions skipped substrate/op records during pulls; reset the cursor once to fetch them.
+    this.version(3).stores(STORES_V3).upgrade((tx) => tx.table("meta").delete("pullSince"));
   }
 }
 
@@ -86,9 +92,10 @@ export function tableOf(entity: Entity): Table<any, string> {
   return ({
     plant: db.plants, event: db.events, location: db.locations, light: db.lights, photo: db.photos,
     wishlist: db.wishlist, health: db.health, profile: db.profile, reminder: db.reminders, chat: db.chats, message: db.messages,
+    substrate: db.substrates, op: db.ops,
   } as Record<Entity, Table<any, string>>)[entity];
 }
-export const recordTables = () => [db.plants, db.events, db.locations, db.lights, db.photos, db.wishlist, db.health, db.profile, db.reminders, db.chats, db.messages];
+export const recordTables = () => [db.plants, db.events, db.locations, db.lights, db.photos, db.wishlist, db.health, db.profile, db.reminders, db.chats, db.messages, db.substrates, db.ops];
 
 /**
  * One-time device migration for the legacy owner only: copies the pre-multi-user local database
